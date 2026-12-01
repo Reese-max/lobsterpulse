@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { spawnSync } from "node:child_process";
 
 const require = createRequire(import.meta.url);
 const { build } = require("../src/provider-coverage.js");
@@ -9,6 +10,50 @@ const registry = JSON.parse(readFileSync(new URL("../src/provider-capabilities.j
 const now = 1_780_000_000;
 const enabled = { providers: Object.fromEntries(registry.providers.map(p => [p.id, { enabled: true }])) };
 const detected = Object.fromEntries(registry.providers.filter(p => p.scope === "local_cli").map(p => [p.id, true]));
+
+test("K0 receipt guard rejects invalid timestamps and incomplete exclusions", () => {
+  const result = spawnSync("python", ["-X", "utf8", "-B", "-"], {
+    cwd: new URL("..", import.meta.url),
+    encoding: "utf8",
+    input: `
+import copy
+import sys
+
+sys.path.insert(0, 'scripts')
+import k0_measure as measure
+import k0_target_baseline_check as guard
+
+registry = copy.deepcopy(measure.REGISTRY)
+registry['providers'][-1]['lifecycle'] = 'deprecated'
+receipt = measure.build_coverage_receipt('', {}, {}, None, registry=registry,
+                                         timestamp='2026-09-26T12:00:00+0000')
+assert guard.validate_receipt(receipt, registry) == []
+problems = []
+for timestamp in ('not-a-date', '2026-09-26T12:00:00', 123, True):
+    invalid = {**receipt, 'timestamp': timestamp}
+    if not any('timestamp' in error for error in guard.validate_receipt(invalid, registry)):
+        problems.append(f'accepted timestamp {timestamp!r}')
+for name, exclusions in (('registered', None), ('live_emitting', [None]),
+                         ('live_emitting', receipt['dimensions']['live_emitting']['exclusions'] * 2)):
+    invalid = copy.deepcopy(receipt)
+    dimension = invalid['dimensions'][name]
+    if exclusions is None:
+        del dimension['exclusions']
+    else:
+        dimension['exclusions'] = exclusions
+    try:
+        errors = guard.validate_receipt(invalid, registry)
+    except (AttributeError, TypeError) as error:
+        problems.append(f'{name} exclusions raised {type(error).__name__}')
+    else:
+        if not any('exclusions' in error for error in errors):
+            problems.append(f'accepted {name} exclusions {exclusions!r}')
+assert not problems, '\\n'.join(problems)
+`,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+});
 
 test("registered is not live; disabled, external and unsupported stay visible", () => {
   const config = structuredClone(enabled);

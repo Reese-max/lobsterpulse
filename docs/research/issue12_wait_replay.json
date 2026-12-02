@@ -1,0 +1,187 @@
+{
+  "fixture": "synthetic-contract-replay-v1",
+  "streams": {
+    "accept": {
+      "hooks": [
+        {
+          "name": "SessionStart",
+          "received_s": 0,
+          "session.id": "fixture"
+        },
+        {
+          "name": "UserPromptSubmit",
+          "received_s": 1,
+          "session.id": "fixture"
+        },
+        {
+          "name": "PermissionRequest",
+          "received_s": 2,
+          "session.id": "fixture"
+        },
+        {
+          "name": "Stop",
+          "received_s": 6,
+          "session.id": "fixture"
+        },
+        {
+          "name": "SessionEnd",
+          "received_s": 7,
+          "session.id": "fixture"
+        }
+      ],
+      "otel": [
+        {
+          "name": "claude_code.session.count",
+          "received_s": 0,
+          "session.id": "fixture",
+          "value": 1
+        },
+        {
+          "name": "claude_code.user_prompt",
+          "received_s": 1,
+          "session.id": "fixture",
+          "event.timestamp_s": 1
+        },
+        {
+          "name": "claude_code.tool_decision",
+          "received_s": 5,
+          "session.id": "fixture",
+          "decision": "accept",
+          "source": "user_temporary",
+          "tool_use_id": "fixture-tool",
+          "event.timestamp_s": 5
+        },
+        {
+          "name": "claude_code.tool.blocked_on_user",
+          "received_s": 5,
+          "session.id": "fixture",
+          "decision": "accept",
+          "start_s": 2,
+          "end_s": 5,
+          "duration_ms": 3000
+        }
+      ]
+    },
+    "reject": {
+      "hooks": [
+        {
+          "name": "SessionStart",
+          "received_s": 0,
+          "session.id": "fixture"
+        },
+        {
+          "name": "UserPromptSubmit",
+          "received_s": 1,
+          "session.id": "fixture"
+        },
+        {
+          "name": "PermissionRequest",
+          "received_s": 2,
+          "session.id": "fixture"
+        },
+        {
+          "name": "Stop",
+          "received_s": 6,
+          "session.id": "fixture"
+        },
+        {
+          "name": "SessionEnd",
+          "received_s": 7,
+          "session.id": "fixture"
+        }
+      ],
+      "otel": [
+        {
+          "name": "claude_code.session.count",
+          "received_s": 0,
+          "session.id": "fixture",
+          "value": 1
+        },
+        {
+          "name": "claude_code.user_prompt",
+          "received_s": 1,
+          "session.id": "fixture",
+          "event.timestamp_s": 1
+        },
+        {
+          "name": "claude_code.tool_decision",
+          "received_s": 5,
+          "session.id": "fixture",
+          "decision": "reject",
+          "source": "user_reject",
+          "tool_use_id": "fixture-tool",
+          "event.timestamp_s": 5
+        },
+        {
+          "name": "claude_code.tool.blocked_on_user",
+          "received_s": 5,
+          "session.id": "fixture",
+          "decision": "reject",
+          "start_s": 2,
+          "end_s": 5,
+          "duration_ms": 3000
+        }
+      ]
+    },
+    "no_prompt": {
+      "hooks": [
+        {
+          "name": "SessionStart",
+          "received_s": 0,
+          "session.id": "fixture"
+        },
+        {
+          "name": "UserPromptSubmit",
+          "received_s": 1,
+          "session.id": "fixture"
+        },
+        {
+          "name": "Stop",
+          "received_s": 6,
+          "session.id": "fixture"
+        },
+        {
+          "name": "SessionEnd",
+          "received_s": 7,
+          "session.id": "fixture"
+        }
+      ],
+      "otel": [
+        {
+          "name": "claude_code.session.count",
+          "received_s": 0,
+          "session.id": "fixture",
+          "value": 1
+        },
+        {
+          "name": "claude_code.user_prompt",
+          "received_s": 1,
+          "session.id": "fixture",
+          "event.timestamp_s": 1
+        }
+      ]
+    }
+  },
+  "probes": [
+    {
+      "probe_s": 2,
+      "otel_prefixes_identical": true,
+      "otel_wait_evidence": "UNKNOWN"
+    },
+    {
+      "probe_s": 3,
+      "otel_prefixes_identical": true,
+      "otel_wait_evidence": "UNKNOWN"
+    },
+    {
+      "probe_s": 4,
+      "otel_prefixes_identical": true,
+      "otel_wait_evidence": "UNKNOWN"
+    },
+    {
+      "probe_s": 5,
+      "otel_prefixes_identical": false,
+      "otel_wait_evidence": "HISTORICAL"
+    }
+  ]
+}

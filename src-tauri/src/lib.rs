@@ -1409,8 +1409,8 @@ pub(crate) async fn collect_live_quota_snapshot_with_home(
 /// 「為什麼 cicx 沒 quota 圖」要猜 3 種根因中的哪條：OpenAB 沒跑（預期）vs
 /// usage-cicx.json 損壞（bug）vs 權限拒絕（config 問題）。改為 NotFound 走
 /// `Ok(None)`（first-run 預期,對齊 R28/R32 契約），IO/parse 錯走 Err → caller
-/// 端 `match` 統一 log warn 帶 80 字 preview。前端 HashMap 契約不變（Some/None），
-/// 只是 None 語意從「可能含 error」變成「真的沒資料」+ log 有跡可循。
+/// 端 `match` 統一 log warn 帶 80 字 preview。`__unavailable__` 記錄無法讀取的來源，
+/// 各 provider 的 snapshot slot 保留原本格式。
 #[derive(Debug)]
 enum ReadUsageSnapshotError {
     Io(std::io::Error),
@@ -1457,11 +1457,20 @@ fn read_usage_snapshot_at(
 }
 
 /// Orchestrator helper：對齊 `read_usage_snapshot_at` 結果分流。
-/// Ok(None) → None（first-run 預期,不 log）
-/// Err → 結構化 log warn 帶 label + IO/parse 錯誤 + 80 字 preview,回 None
-fn handle_read_usage_snapshot(path: &std::path::Path, label: &str) -> Option<serde_json::Value> {
+/// Err → 記錄來源與錯誤，讓覆蓋摘要保留未知狀態。
+fn handle_read_usage_snapshot(
+    path: &std::path::Path,
+    label: &str,
+) -> Result<Option<serde_json::Value>, ()> {
     match read_usage_snapshot_at(path) {
-        Ok(v) => v,
+        Ok(Some(v)) if !v.get("runners").is_some_and(serde_json::Value::is_array) => {
+            log::warn!(
+                "[lib] read_usage_snapshots: {label} missing runners array at {}",
+                path.display()
+            );
+            Err(())
+        }
+        Ok(v) => Ok(v),
         Err(e) => {
             let path_display = path.display().to_string();
             match e {
@@ -1474,45 +1483,47 @@ fn handle_read_usage_snapshot(path: &std::path::Path, label: &str) -> Option<ser
                      — file is corrupt, treating as no data; check upstream OpenAB write_quota (preview: {preview:?})"
                 ),
             }
-            None
+            Err(())
         }
     }
 }
 
-/// 注入 home 變數版,production 由 `#[tauri::command] read_usage_snapshots` 用
-/// `dirs::home_dir()` 注入。`home = None` → 9 OpenAB bot + __local__ 全 None 對齊
-/// K11 `collect_quota_snapshot_mtimes` 邊界契約（無 HOME env 罕見但要保證不 crash）。
-///
-/// R100: bot 列表改用 `OPENAB_BOT_IDS` const 驅動,對齊 R78 補完後 9 隻 OpenAB bot
-/// (cicx/gitx/giminix/codex_bot/openx/irisx_bot/grokx/lpbot/mimo)。
+/// Snapshot slots remain null when missing or unreadable. Only unreadable
+/// sources are listed in `__unavailable__`, including an unavailable directory.
 fn read_usage_snapshots_with_home(
     home: &Option<std::path::PathBuf>,
 ) -> std::collections::HashMap<String, Option<serde_json::Value>> {
     let mut out = std::collections::HashMap::new();
-    let Some(dir) = home.as_ref().map(|h| h.join(".lobsterpulse")) else {
-        for p in OPENAB_BOT_IDS {
-            out.insert((*p).to_string(), None);
+    let mut unavailable = Vec::new();
+    let dir = home
+        .as_ref()
+        .map(|h| h.join(".lobsterpulse"))
+        .filter(|p| p.is_dir());
+    for key in OPENAB_BOT_IDS.iter().copied().chain(["__local__"]) {
+        let mut snapshot = dir.as_ref().ok_or(()).and_then(|dir| {
+            let name = if key == "__local__" { "local" } else { key };
+            handle_read_usage_snapshot(&dir.join(format!("usage-{name}.json")), key)
+        });
+        if let Some(dir) = dir
+            .as_ref()
+            .filter(|_| key == "openx" && !matches!(&snapshot, Ok(Some(_))))
+        {
+            let legacy = handle_read_usage_snapshot(&dir.join("usage-bot.json"), "openx (legacy)");
+            if matches!(&snapshot, Ok(None)) || matches!(&legacy, Ok(Some(_))) {
+                snapshot = legacy;
+            }
         }
-        out.insert("__local__".to_string(), None);
-        return out;
-    };
-    for bot in OPENAB_BOT_IDS {
-        let path = dir.join(format!("usage-{bot}.json"));
-        out.insert((*bot).to_string(), handle_read_usage_snapshot(&path, bot));
-    }
-    // Legacy：OpenAB BackendType::Other 寫 usage-bot.json 當 OPENX,只在 primary 缺時 fallback
-    if out.get("openx").and_then(|v| v.as_ref()).is_none() {
-        let path = dir.join("usage-bot.json");
-        if let Some(v) = handle_read_usage_snapshot(&path, "openx (legacy)") {
-            out.insert("openx".to_string(), Some(v));
+        if snapshot.is_err() {
+            unavailable.push(key);
         }
+        out.insert(key.to_string(), snapshot.unwrap_or(None));
     }
-    // LobsterPulse 自跑的 usage runner 寫 usage-local.json
-    let local_path = dir.join("usage-local.json");
-    out.insert(
-        "__local__".to_string(),
-        handle_read_usage_snapshot(&local_path, "__local__"),
-    );
+    if !unavailable.is_empty() {
+        out.insert(
+            "__unavailable__".to_string(),
+            Some(serde_json::json!(unavailable)),
+        );
+    }
     out
 }
 
@@ -1530,8 +1541,8 @@ mod read_usage_snapshot_tests {
     //! - NotFound → Ok(None)
     //! - valid JSON → Ok(Some(value))
     //! - invalid JSON → Err(Parse)
-    //! - home = None → 全 6 label None
-    //! - 5 OpenAB + __local__ 寫盤後 → 對應 label Some
+    //! - home = None → 每個 snapshot slot 為 None，並列為不可用
+    //! - OpenAB + __local__ 寫盤後 → 對應 label Some
     use super::*;
 
     /// 為每個 test 製造獨立 tmp 路徑（避免 parallel test 互踩）。
@@ -1608,7 +1619,7 @@ mod read_usage_snapshot_tests {
         // const 驅動避免再 drift。
         let out = read_usage_snapshots_with_home(&None);
         assert_eq!(
-            out.len(),
+            out.keys().filter(|key| key.as_str() != "__unavailable__").count(),
             10,
             "10 label (9 OpenAB + __local__) 全要存在,實際 {} 個",
             out.len()
@@ -1628,6 +1639,33 @@ mod read_usage_snapshot_tests {
     }
 
     #[test]
+    fn read_usage_snapshots_distinguishes_unavailable_sources_from_missing_files() {
+        let fixture = tmp_path("unavailable-sources");
+        let dir = fixture.join(".lobsterpulse");
+        let home_path = Some(fixture.clone());
+
+        let out = read_usage_snapshots_with_home(&home_path);
+        let unavailable = out.get("__unavailable__").and_then(Option::as_ref).unwrap();
+        assert_eq!(unavailable.as_array().unwrap().len(), OPENAB_BOT_IDS.len() + 1);
+
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("usage-local.json"), "{").unwrap();
+        std::fs::write(dir.join("usage-cicx.json"), "{}").unwrap();
+        std::fs::write(dir.join("usage-openx.json"), "{").unwrap();
+        std::fs::write(dir.join("usage-bot.json"), r#"{"runners":[]}"#).unwrap();
+
+        let out = read_usage_snapshots_with_home(&home_path);
+        let unavailable = out.get("__unavailable__").and_then(Option::as_ref).unwrap();
+        let unavailable = unavailable.as_array().unwrap();
+        assert_eq!(unavailable.len(), 2);
+        assert!(unavailable.contains(&serde_json::json!("__local__")));
+        assert!(unavailable.contains(&serde_json::json!("cicx")));
+        assert_eq!(out.get("gitx"), Some(&None));
+        assert_eq!(out.get("openx"), Some(&Some(serde_json::json!({"runners":[]}))));
+        let _ = std::fs::remove_dir_all(fixture);
+    }
+
+    #[test]
     fn read_usage_snapshots_with_home_existing_files_populates_correctly() {
         // 注入 home → 寫 9 OpenAB + __local__ 10 個檔案 → 對應 10 label 全 Some,
         // 內容 round-trip。驗 legacy fallback:不寫 usage-bot.json → 仍能從 9 OpenAB
@@ -1644,16 +1682,16 @@ mod read_usage_snapshot_tests {
         let dir = home.join(".lobsterpulse");
         std::fs::create_dir_all(&dir).unwrap();
 
-        let payload_cicx = serde_json::json!({"backend": "cicx", "tokens": 42});
-        let payload_gitx = serde_json::json!({"backend": "gitx", "tokens": 7});
-        let payload_giminix = serde_json::json!({"backend": "giminix", "tokens": 1});
-        let payload_codex_bot = serde_json::json!({"backend": "codex_bot", "tokens": 99});
-        let payload_openx = serde_json::json!({"backend": "openx", "tokens": 3});
-        let payload_irisx_bot = serde_json::json!({"backend": "irisx_bot", "tokens": 11});
-        let payload_grokx = serde_json::json!({"backend": "grokx", "tokens": 13});
-        let payload_lpbot = serde_json::json!({"backend": "lpbot", "tokens": 17});
-        let payload_mimo = serde_json::json!({"backend": "mimo", "tokens": 19});
-        let payload_local = serde_json::json!({"source": "local_runner", "tokens": 1000});
+        let payload_cicx = serde_json::json!({"backend": "cicx", "tokens": 42, "runners": []});
+        let payload_gitx = serde_json::json!({"backend": "gitx", "tokens": 7, "runners": []});
+        let payload_giminix = serde_json::json!({"backend": "giminix", "tokens": 1, "runners": []});
+        let payload_codex_bot = serde_json::json!({"backend": "codex_bot", "tokens": 99, "runners": []});
+        let payload_openx = serde_json::json!({"backend": "openx", "tokens": 3, "runners": []});
+        let payload_irisx_bot = serde_json::json!({"backend": "irisx_bot", "tokens": 11, "runners": []});
+        let payload_grokx = serde_json::json!({"backend": "grokx", "tokens": 13, "runners": []});
+        let payload_lpbot = serde_json::json!({"backend": "lpbot", "tokens": 17, "runners": []});
+        let payload_mimo = serde_json::json!({"backend": "mimo", "tokens": 19, "runners": []});
+        let payload_local = serde_json::json!({"source": "local_runner", "tokens": 1000, "runners": []});
 
         for (name, payload) in [
             ("cicx", &payload_cicx),
@@ -1741,10 +1779,10 @@ mod read_usage_snapshot_tests {
         // 故意只寫 cicx + usage-bot.json,其他 8 個 OpenAB label 都不存在
         std::fs::write(
             dir.join("usage-cicx.json"),
-            serde_json::to_string(&serde_json::json!({"backend": "cicx"})).unwrap(),
+            serde_json::to_string(&serde_json::json!({"backend": "cicx", "runners": []})).unwrap(),
         )
         .unwrap();
-        let legacy_payload = serde_json::json!({"backend": "OPENX_legacy", "tokens": 5});
+        let legacy_payload = serde_json::json!({"backend": "OPENX_legacy", "tokens": 5, "runners": []});
         std::fs::write(
             dir.join("usage-bot.json"),
             serde_json::to_string(&legacy_payload).unwrap(),
@@ -1822,7 +1860,7 @@ mod read_usage_snapshot_tests {
         // 對 OPENAB_BOT_IDS 應「吃 9 個 bot」 — 透過輸出 HashMap 的大小間接驗證。
         let out_read = read_usage_snapshots_with_home(&None);
         assert_eq!(
-            out_read.len(),
+            out_read.keys().filter(|key| key.as_str() != "__unavailable__").count(),
             9 + 1, // 9 OpenAB + __local__
             "read_usage_snapshots_with_home 應產出 9 OpenAB + __local__ = 10 slot,實際 {}",
             out_read.len()

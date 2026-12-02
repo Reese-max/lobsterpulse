@@ -9,6 +9,7 @@
 
   function build(registry, config, state, snapshots, detected, nowSeconds, snapshotReadAvailable = true) {
     const providers = registry.providers;
+    const unavailableSnapshots = new Set(snapshots?.__unavailable__);
     const rows = providers.map((provider) => {
       const id = provider.id;
       const active = provider.lifecycle === "active";
@@ -19,14 +20,14 @@
       const live = active && state != null && (total?.events_total || 0) > 0 &&
         eventAge !== null && eventAge < provider.freshness_seconds;
       const nonzero = active && state != null && (state.sessions || []).some(s => s.provider === id);
-      const snap = provider.scope === "local_cli"
-        ? snapshots?.__local__
-        : snapshots?.[id];
+      const snapshotKey = provider.scope === "local_cli" ? "__local__" : id;
+      const snap = snapshots?.[snapshotKey];
+      const quotaAvailable = snapshotReadAvailable && !unavailableSnapshots.has(snapshotKey);
       const quotaAge = Number.isFinite(snap?.updated_at) && snap.updated_at <= nowSeconds
         ? ageSeconds(snap.updated_at, nowSeconds) : null;
       const hasQuota = Array.isArray(snap?.runners) && snap.runners.some(r =>
         r?.ok === true && (provider.scope !== "local_cli" || r.name === id));
-      const quota = active && snapshotReadAvailable && hasQuota && quotaAge !== null &&
+      const quota = active && quotaAvailable && hasQuota && quotaAge !== null &&
         quotaAge < provider.quota_freshness_seconds;
       let healthStatus = "NOT_MONITORED";
       if (!active) healthStatus = "OUT_OF_SCOPE";
@@ -38,7 +39,7 @@
       else if (provider.scope === "openab_push") healthStatus = "EXTERNAL_DEPENDENCY";
       let quotaStatus = "NOT_MONITORED";
       if (!active) quotaStatus = "OUT_OF_SCOPE";
-      else if (!snapshotReadAvailable) quotaStatus = "UNAVAILABLE";
+      else if (!quotaAvailable) quotaStatus = "UNAVAILABLE";
       else if (quota) quotaStatus = "FRESH";
       else if (hasQuota && quotaAge !== null) quotaStatus = "STALE";
       else if (provider.support_level === "hook_intake_quota_external") quotaStatus = "EXTERNAL_DEPENDENCY";
@@ -60,7 +61,8 @@
         configured: dimension(active.filter(r => r.configured).length, config != null),
         liveEmitting: dimension(active.filter(r => r.live).length, state != null),
         nonzeroSessions: dimension(active.filter(r => r.nonzero).length, state != null),
-        quotaObservable: dimension(active.filter(r => r.quota).length, snapshotReadAvailable),
+        quotaObservable: dimension(active.filter(r => r.quota).length,
+          snapshotReadAvailable && active.every(r => r.quotaStatus !== "UNAVAILABLE")),
       },
     };
   }

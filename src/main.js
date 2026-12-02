@@ -1699,9 +1699,9 @@ async function loadCurrentTrendQuotaPctByRunner() {
   }
   const selectedQuota = selectQuotaSnapshot(snapshots);
   const snap = selectedQuota?.snap || null;
-  if (!snap || isQuotaSnapshotStale(snap)) return {};
   const out = {};
-  for (const r of snap.runners || []) {
+  for (const r of snap?.runners || []) {
+    if (isQuotaRunnerStale(r, snap)) continue;
     const pct = quotaRunnerCurrentPct(r);
     if (pct !== null) out[r.name] = pct;
   }
@@ -1754,13 +1754,14 @@ async function renderTrendGrid() {
     const pcts = series.map(([_, p]) => p);
     if (pcts.length === 0) return "";
     const historyLast = pcts[pcts.length - 1];
-    const current = currentPctByRunner[name] ?? historyLast;
+    const current = currentPctByRunner[name];
+    const currentLabel = current == null ? "最近樣本" : "當前";
     const min = Math.min(...pcts);
     const max = Math.max(...pcts);
     const color = TREND_COLORS[name] || "rgba(150,150,150,1)";
     return `<div class="bot-card" style="border-left:3px solid ${color}">
       <div class="bot-card-name">${escHtmlT(name)} <span style="opacity:0.5;font-size:10px">${series.length} 點 · ${rangeDays} 天</span></div>
-      <div style="font-size:11px;opacity:0.7">當前 <b>${current}%</b> · 低 ${min}% · 高 ${max}%</div>
+      <div style="font-size:11px;opacity:0.7">${currentLabel} <b>${current ?? historyLast}%</b> · 低 ${min}% · 高 ${max}%</div>
       <canvas data-trend="${escHtmlT(name)}" width="280" height="40" style="width:100%;height:40px;display:block;margin-top:4px;cursor:crosshair"></canvas>
       <div data-tooltip="${escHtmlT(name)}" style="font-size:10px;opacity:0.6;min-height:12px"></div>
     </div>`;
@@ -1889,6 +1890,10 @@ function isQuotaSnapshotStale(snap) {
   return ageSec !== null && ageSec >= QUOTA_STALE_SECONDS;
 }
 
+function isQuotaRunnerStale(runner, snapshot) {
+  return runner?.stale === true || runner?.raw?.stale === true || isQuotaSnapshotStale(snapshot);
+}
+
 function selectQuotaSnapshot(snapshots = {}) {
   const local = snapshots.__local__;
   const live = snapshots.__live__;
@@ -1898,14 +1903,19 @@ function selectQuotaSnapshot(snapshots = {}) {
   const liveOnlyRunners = (live?.runners || []).filter(r => r?.name && !localNames.has(r.name));
   // 同名 runner 以 local 為主，但逐模型額度（raw.models）只有 live API 有 → 嫁接過來。
   const mergedLocalRunners = localRunners.map(r => {
-    const liveModels = liveByName.get(r?.name)?.raw?.models;
-    if (!Array.isArray(liveModels) || !liveModels.length || r?.raw?.models) return r;
+    const liveRunner = liveByName.get(r?.name);
+    const liveModels = liveRunner?.raw?.models;
+    if (!Array.isArray(liveModels) || !liveModels.length || r?.raw?.models ||
+        isQuotaRunnerStale(liveRunner, live) || isQuotaRunnerStale(r, local)) return r;
     return { ...r, raw: { ...r.raw, models: liveModels } };
   });
+  const preserveAge = (runners, snap) => isQuotaSnapshotStale(snap)
+    ? runners.map(r => ({ ...r, stale: true }))
+    : runners;
   const localWithLiveOnly = localRunners.length > 0 && (liveOnlyRunners.length > 0 || mergedLocalRunners.some((r, i) => r !== localRunners[i]))
     ? {
         ...local,
-        runners: [...mergedLocalRunners, ...liveOnlyRunners],
+        runners: [...preserveAge(mergedLocalRunners, local), ...preserveAge(liveOnlyRunners, live)],
         source: "local+live",
         updated_at: Math.max(Number(local.updated_at) || 0, Number(live.updated_at) || 0),
       }
@@ -2207,7 +2217,7 @@ function renderDashboardGrid(gridId, dashboardBots, sessions) {
     // 只顯示跟這個 bot backend 相關的 runner（CICX→Claude、GITX→Copilot、GIMINIX→Gemini、CODEX→Codex）
     const relevantRunners = snap ? filterRunnersForBot(pid, snap.runners) : [];
     for (const r of relevantRunners) {
-      chips.push(renderQuotaRunner(r, { stale: isQuotaSnapshotStale(snap) }));
+      chips.push(renderQuotaRunner(r, { stale: isQuotaRunnerStale(r, snap) }));
     }
     el.innerHTML = chips.length > 0 ? chips.join("") : "—";
   }
@@ -2577,14 +2587,13 @@ async function refreshQuotas() {
 
     // 本機 runner 需要各自獨立顯示（每個 runner 有獨立 ring + 狀態）
     const globalRunners = representativeSnap?.runners || [];
-    const globalStale = isQuotaSnapshotStale(representativeSnap);
     const cards = globalRunners
-      .map((r) => window.QuotaCards.normalizeRunnerCard(r))
+      .map((r) => ({ ...window.QuotaCards.normalizeRunnerCard(r), stale: isQuotaRunnerStale(r, representativeSnap) }))
       .filter((c) => c.kind !== "none");
     const globalRow = cards.length > 0
       ? `<div class="quota-row-global">
         <div class="quota-section-title">${sectionTitle}${freshnessBadge}</div>
-        ${cards.map((c) => renderQuotaCard(c, { stale: globalStale })).join("")}
+        ${cards.map((c) => renderQuotaCard(c, { stale: c.stale })).join("")}
       </div>`
       : "";
 

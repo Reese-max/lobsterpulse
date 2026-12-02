@@ -99,15 +99,19 @@ if (!/cls\s*\+=\s*" stale"/.test(mainJs) || !/quota-runner-stale/.test(mainJs)) 
   fail("stale quota runners must be visibly marked instead of looking like normal runner data");
 }
 
-if (!/renderQuotaRunner\(r,\s*\{[^}]*stale:\s*isQuotaSnapshotStale\(snap\)/s.test(mainJs)) {
+if (!/function\s+isQuotaRunnerStale\s*\([^)]*\)\s*\{[^}]*isQuotaSnapshotStale\(/s.test(mainJs)) {
+  fail("per-runner stale helper must still honor snapshot-level staleness");
+}
+
+if (!/renderQuotaRunner\(r,\s*\{[^}]*stale:\s*isQuotaRunnerStale\(r,\s*snap\)/s.test(mainJs)) {
   fail("bot-card quota runners must pass their snapshot stale state into renderQuotaRunner");
 }
 
-if (!/const\s+globalStale\s*=\s*isQuotaSnapshotStale\(representativeSnap\)/.test(mainJs)) {
+if (!/stale:\s*isQuotaRunnerStale\(r,\s*representativeSnap\)/.test(mainJs)) {
   fail("global quota row must derive stale state from representative snapshot");
 }
 
-if (!/renderQuotaCard\(c,\s*\{\s*stale:\s*globalStale\s*\}\)/.test(mainJs)) {
+if (!/renderQuotaCard\(c,\s*\{\s*stale:\s*c\.stale\s*\}\)/.test(mainJs)) {
   fail("global quota runners must pass representative snapshot stale state into renderQuotaCard");
 }
 

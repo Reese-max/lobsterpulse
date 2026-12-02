@@ -148,8 +148,19 @@ function refreshToken(refreshTokenValue, oauthConfig) {
             reject(new Error(`refresh ${response.statusCode}`));
             return;
           }
-          const parsed = JSON.parse(raw);
-          resolve(parsed.access_token);
+          let parsed;
+          try {
+            parsed = JSON.parse(raw);
+          } catch {
+            reject(new Error('invalid refresh response JSON'));
+            return;
+          }
+          const accessToken = parsed?.access_token;
+          if (typeof accessToken !== 'string' || !accessToken.trim()) {
+            reject(new Error('refresh response missing access token'));
+            return;
+          }
+          resolve(accessToken);
         });
       },
     );

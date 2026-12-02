@@ -93,6 +93,20 @@ test("unavailable state and snapshots remain unknown, not zero coverage", () => 
   assert.equal(coverage.rows.find(r => r.id === "cicx").healthStatus, "UNAVAILABLE");
 });
 
+test("unreadable snapshot files make quota coverage unknown without hiding healthy rows", () => {
+  const snapshots = {
+    __unavailable__: ["__local__", "irisx_bot"],
+    cicx: { updated_at: now, runners: [{ name: "codex", ok: true }] },
+  };
+  const coverage = build(registry, enabled, { provider_totals: {}, sessions: [] }, snapshots, detected, now);
+  const status = (id) => coverage.rows.find(row => row.id === id).quotaStatus;
+  assert.equal(coverage.dimensions.quotaObservable.numerator, null);
+  assert.equal(status("codex"), "UNAVAILABLE");
+  assert.equal(status("irisx_bot"), "UNAVAILABLE");
+  assert.equal(status("cicx"), "FRESH");
+  assert.equal(status("mimo"), "EXTERNAL_DEPENDENCY");
+});
+
 test("deprecated provider requires explicit exclusion rather than disappearing", () => {
   const next = structuredClone(registry);
   next.providers.find(p => p.id === "mimo").lifecycle = "deprecated";

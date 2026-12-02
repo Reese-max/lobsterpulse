@@ -164,26 +164,29 @@ function refreshToken(refreshTokenValue, oauthConfig) {
 }
 
 function emitSuccess(response, oauthSource) {
-  const buckets = response.buckets || [];
+  const buckets = Array.isArray(response?.buckets) ? response.buckets : [];
   const lines = [];
   let lowestRemaining = 100;
 
   for (const bucket of buckets) {
-    const pct = Math.round((bucket.remainingFraction || 1) * 100);
-    const label = shortName(bucket.modelId || '?');
+    const fraction = bucket?.remainingFraction;
+    if (!Number.isFinite(fraction) || fraction < 0 || fraction > 1) continue;
+    const pct = Math.round(fraction * 100);
+    const label = typeof bucket.modelId === 'string' && bucket.modelId ? shortName(bucket.modelId) : '?';
     const reset = bucket.resetTime ? fmtCountdown(bucket.resetTime) : '?';
     lines.push(`${label}: ${pct}% (${reset})`);
     if (pct < lowestRemaining) {
       lowestRemaining = pct;
     }
   }
+  if (lines.length === 0) throw new Error('no quota data');
 
   console.log(
     JSON.stringify({
       ok: true,
       remaining_pct: lowestRemaining,
       quota_lines: lines.join('\n'),
-      models_count: buckets.length,
+      models_count: lines.length,
       tier: 'Google One AI Premium',
       oauth_source: oauthSource,
       ts: new Date().toISOString(),
